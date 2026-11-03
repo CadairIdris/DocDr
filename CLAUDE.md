@@ -204,8 +204,8 @@ explicit `FPDF_Close*` functions, don't dispose the wrapper.
   File ▾ · Save · Undo · Redo │ Note · Draw · colour swatches · Text box · Callout · Cloud ·
   Shape (split) ▾ · Markup eye │ Pages ▾ · Tools ▾ │ Split · Side by side · Link scrolling · Read │ Theme ▾.
   Once-per-document actions live in the dropdowns: **File** (Open/New/Merge/Save/Save As/Print/
-  Properties/Find in files), **Pages** (rotate/delete/insert PDF/blank page), **Tools** (Extract table
-  as a checkable item, OCR, Remove watermark, Trim margins, Export chunks, Export HTML).
+  Properties/Find in files), **Pages** (rotate/delete/insert PDF/blank page), **Tools** (Compare with, Extract table
+  as a checkable item, OCR, Remove watermark, Trim margins, Link terms, Export chunks, Export HTML).
 - A dropdown is a plain `Button` with its own `ContextMenu`, opened under it by `DropDown_Click`
   (code-behind) — the menu inherits the window `DataContext` and the Fluent `ContextMenu` style
   (a `Menu` inside a `ToolBar` would pick up the classic ToolBar style). Per-tab buttons carry
@@ -842,6 +842,43 @@ explicit `FPDF_Close*` functions, don't dispose the wrapper.
   panes → clears `_crossRefCache`, `BuildLinkOverlays` merges cross-refs into the Stage 1 link
   overlay as `LinkVisual`s with a `Label` (`IsCrossReference` → faint underline in the template).
   `FollowLinkCommand` handles them (same `GoToPage` path as real `/Link`s).
+- **Table / figure links and configurable terms** (`PdfLinkTerms`).
+  - **The words are configurable**: `ClauseCues` ("see", "in accordance with" …), `TableWords`
+    ("Table") and `FigureWords` ("Figure", "Fig."). Matching ignores case, and a space inside a phrase
+    matches any whitespace.
+  - **Every word in a list means the same kind**, so "Tab. 3.1" resolves to the caption keyed
+    "Table 3.1" (`Patterns.KindOf`).
+  - `Normalised()` trims and de-duplicates. An emptied table or figure list falls back to its default.
+    An empty cue list turns clause links off (the pattern never matches); tables, figures and annexes
+    still link.
+  - The compiled regexes are cached by `Signature`. `ReadStructure` and `PdfCrossReferences.Scan`
+    each have an overload that takes the terms; the old signatures use `Default`.
+- **Caption lines** (`PdfClauses.TryCaption`) are now accepted in three shapes:
+  - with a dash or colon: "Table 3.1 — …";
+  - with no dash, when a capital-led title follows that doesn't read as a sentence
+    (`SentenceLike`), e.g. "Table 7.1N Recommended values". "Table 3.2 gives …" is not a caption;
+  - bare "Table 4.4", taking its title from the next line when that line is short and capital-led.
+  - A number can't end just before more digits (`(?!\.?\d)`), or "3.1" backtracks to "3" plus a "."
+    separator. `CaptionNumber` takes EN 1992's `N` suffix.
+  - "(continued)" has no title, and the first sighting wins.
+- **Caption titles are kept**: `PdfCodeStructure.CaptionList` (`PdfCaption(Kind, Number, Title, Page)`)
+  is an init property, so the clause cache JSON gains it without a format change.
+  `AllCaptions` falls back to title-less entries built from `Captions` for an older cache.
+- **Reference matching**: "Tables 3.1" (plural) resolves too, and a reference must end where its number
+  does, so "Table 3.10" is never read as 3.1.
+- **App**:
+  - `ClausesViewModel.Fill` appends collapsible **Tables (n)** and **Figures (n)** groups after the
+    clause tree. Group nodes are `ClauseNodeViewModel.IsGroup`: they don't jump or cite.
+  - `Citations.ForClause` cites "Table 3.1" without "cl.".
+  - The terms live in `AppSettings.LinkClauseCues` / `LinkTableWords` / `LinkFigureWords` (null means
+    the defaults), read with `GetLinkTerms()`.
+  - They're edited in `LinkTermsWindow` / `LinkTermsViewModel` (one term per line, Restore defaults),
+    opened from the Clauses panel's **Link terms…** button or Tools ▾. The tab raises
+    `EditLinkTermsRequested`, and `MainViewModel` posts the dialog at `Input` priority.
+  - Saving calls `DocumentTabViewModel.ApplyLinkTerms` on every tab. A cue change re-pushes the page
+    map with the new terms, so the panes drop their cross-ref cache. A table or figure word change
+    re-runs the clause scan on any tab that has a structure, because the set of caption lines
+    changes.
 - **Table extraction** — `DocDr.Pdf/PdfTableExtractor.Extract(doc, page, region)` → `TableGrid`
   (`.ToCsv()` RFC 4180 / `.ToTsv()`). `region` is unrotated MediaBox page space (like
   `PdfCharBox.Box`). Rows: thin ruled lines (walk `FPDFPath*` segments, apply the object matrix)
@@ -1156,6 +1193,29 @@ comparison image). Text and Clauses run the first time their tab is opened.
   builds `Run`s: struck-through red, underlined blue.
 - **Swap** cancels and clears both results (`InvalidateTextResults`) and re-runs the one on screen.
 - **Reports**: "Export report…" saves the HTML and opens it.
+
+## Reopen where you left off (`DocumentViewState`)
+
+- **What's saved**, per file path:
+  - the left pane's page and fine position (`ViewportPosition` fraction, in continuous mode);
+  - view mode, `ZoomMode` and zoom;
+  - nav panel open/closed and which section.
+- **Storage**: `AppSettings.ViewStates`, keyed by full path upper-cased (case-insensitive), capped at
+  200. The longest-unseen entries go first; `SavedUtc` is kept strictly increasing so ties can't
+  happen.
+- **When it's saved**: `CloseTab` and `ConfirmShutdown` (on success) call `MainViewModel.RememberView`,
+  which leaves read mode first (read mode forces TwoPage and hides the panel).
+- **When it's restored**: `OpenPathAsync(path, restoreView: true)` → `tab.RestoreViewState` →
+  `PdfPaneViewModel.RestoreView`. It sets mode and zoom, and sets `CurrentPage` with scroll-sync
+  suppressed; TwoPage snaps to the left page of the spread. The exact spot is stashed in
+  `_pendingRestore`. `PdfPaneView.ScheduleReinitialize` consumes it once (`TakePendingRestore`) and
+  scrolls there through `OnScrollToPositionRequested`, instead of to the page top.
+  - Find-in-files activation opens with `restoreView: false`, because it jumps to the hit itself.
+- **Capture**: `CaptureView` uses `LastViewportPosition` only in continuous mode, and only while it's
+  within a page of `CurrentPage` (a jump may not have reported back yet); otherwise it saves the
+  current page's top.
+- **Identity is the path**: a file replaced in place (a new edition with the same name) reopens at a
+  clamped page, which is harmless. `AddDocumentTab` now returns the tab.
 
 ## Read mode (Stage 1)
 

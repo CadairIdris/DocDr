@@ -1,7 +1,9 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DocDr.Pdf;
 
 namespace DocDr.App.Services;
 
@@ -44,6 +46,68 @@ public sealed class AppSettings
     public bool LastFindInFilesMatchCase { get; set; }
 
     public bool LastFindInFilesSubfolders { get; set; } = true;
+
+    /// <summary>Words that turn a clause number into a link ("see", "in accordance with" …); null = the defaults.</summary>
+    public List<string>? LinkClauseCues { get; set; }
+
+    /// <summary>Words that name a table, in captions and references ("Table", "Tab."); null = the defaults.</summary>
+    public List<string>? LinkTableWords { get; set; }
+
+    /// <summary>Words that name a figure ("Figure", "Fig."); null = the defaults.</summary>
+    public List<string>? LinkFigureWords { get; set; }
+
+    public PdfLinkTerms GetLinkTerms() => new PdfLinkTerms
+    {
+        ClauseCues = LinkClauseCues ?? [.. PdfLinkTerms.DefaultClauseCues],
+        TableWords = LinkTableWords ?? [.. PdfLinkTerms.DefaultTableWords],
+        FigureWords = LinkFigureWords ?? [.. PdfLinkTerms.DefaultFigureWords],
+    }.Normalised();
+
+    public void SetLinkTerms(PdfLinkTerms terms)
+    {
+        PdfLinkTerms t = terms.Normalised();
+        LinkClauseCues = [.. t.ClauseCues];
+        LinkTableWords = [.. t.TableWords];
+        LinkFigureWords = [.. t.FigureWords];
+    }
+
+    /// <summary>How many documents' last view to remember.</summary>
+    public const int MaxViewStates = 200;
+
+    /// <summary>Where each document was left, keyed by its full path (case-insensitive).</summary>
+    public Dictionary<string, DocumentViewState> ViewStates { get; set; } = [];
+
+    public DocumentViewState? GetViewState(string path) =>
+        ViewStates.TryGetValue(ViewKey(path), out DocumentViewState? state) ? state : null;
+
+    /// <summary>Remember <paramref name="state"/> for <paramref name="path"/>, forgetting the
+    /// longest-unseen documents beyond <see cref="MaxViewStates"/>.</summary>
+    public void RememberView(string path, DocumentViewState state)
+    {
+        // Strictly increasing, so "longest unseen" is well defined even for saves in the same tick.
+        DateTime now = DateTime.UtcNow;
+        DateTime latest = ViewStates.Count == 0 ? DateTime.MinValue : ViewStates.Values.Max(v => v.SavedUtc);
+        ViewStates[ViewKey(path)] = state with { SavedUtc = now > latest ? now : latest.AddTicks(1) };
+        if (ViewStates.Count > MaxViewStates)
+        {
+            foreach (string stale in ViewStates.OrderByDescending(kv => kv.Value.SavedUtc).Skip(MaxViewStates).Select(kv => kv.Key).ToList())
+            {
+                ViewStates.Remove(stale);
+            }
+        }
+    }
+
+    private static string ViewKey(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path).ToUpperInvariant();
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return path.ToUpperInvariant();
+        }
+    }
 
     /// <summary>Move <paramref name="path"/> to the front of the recent list (deduped, capped).</summary>
     public void PushRecentFile(string path)

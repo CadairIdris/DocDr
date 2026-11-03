@@ -505,6 +505,9 @@
                             <MenuItem Header="Trim _margins" Command="{Binding SelectedTab.TrimMarginsCommand}"
                                       ToolTip="Crop every page to its visible content plus a small margin" />
                             <Separator />
+                            <MenuItem Header="_Link terms…" Command="{Binding EditLinkTermsCommand}"
+                                      ToolTip="Choose the words that make clause, table and figure references into links" />
+                            <Separator />
                             <MenuItem Header="Export _chunks…" Command="{Binding SelectedTab.ExportRagChunksCommand}"
                                       ToolTip="Split the text into overlapping, section-tagged JSONL chunks for RAG" />
                             <MenuItem Header="Export _HTML…" Command="{Binding SelectedTab.ExportHtmlCommand}"

@@ -1,0 +1,73 @@
+<Window x:Class="DocDr.App.Views.LinkTermsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:vm="clr-namespace:DocDr.App.ViewModels"
+        mc:Ignorable="d"
+        d:DataContext="{d:DesignInstance vm:LinkTermsViewModel}"
+        Title="Link terms" Width="520" SizeToContent="Height"
+        Icon="/DocDr.App;component/Assets/DocDr.ico"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="NoResize">
+    <Window.InputBindings>
+        <KeyBinding Key="Escape" Command="{Binding CancelCommand}" />
+    </Window.InputBindings>
+    <Window.Resources>
+        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}" />
+        <Style x:Key="TermBox" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="AcceptsReturn" Value="True" />
+            <Setter Property="TextWrapping" Value="NoWrap" />
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+            <Setter Property="Height" Value="96" />
+            <Setter Property="Margin" Value="0,4,0,0" />
+        </Style>
+        <Style x:Key="Heading" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+            <Setter Property="Margin" Value="0,12,0,0" />
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+        </Style>
+    </Window.Resources>
+    <StackPanel Margin="18">
+        <TextBlock Style="{StaticResource Hint}" FontSize="12"
+                   Text="The words design-code navigation looks for, one per line. Case doesn't matter. Changes apply to every open document." />
+
+        <TextBlock Style="{StaticResource Heading}" Text="Clause reference cues" />
+        <TextBlock Style="{StaticResource Hint}"
+                   Text="A clause number becomes a link only after one of these: &quot;see 6.2.5&quot;, &quot;in accordance with 8.3.1&quot;. Leave empty to link only tables, figures and annexes." />
+        <TextBox Style="{StaticResource TermBox}" Text="{Binding ClauseCues, UpdateSourceTrigger=PropertyChanged}"
+                 AutomationProperties.Name="Clause reference cues" />
+
+        <Grid Margin="0,0,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Style="{StaticResource Heading}" Text="Table words" />
+                <TextBlock Style="{StaticResource Hint}" Text="Captions and references: &quot;Table 3.1&quot;, &quot;Tab. 3.1&quot;." />
+                <TextBox Style="{StaticResource TermBox}" Text="{Binding TableWords, UpdateSourceTrigger=PropertyChanged}"
+                         AutomationProperties.Name="Table words" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Style="{StaticResource Heading}" Text="Figure words" />
+                <TextBlock Style="{StaticResource Hint}" Text="&quot;Figure 8.5&quot;, &quot;Fig. 8.5&quot; — all mean a figure." />
+                <TextBox Style="{StaticResource TermBox}" Text="{Binding FigureWords, UpdateSourceTrigger=PropertyChanged}"
+                         AutomationProperties.Name="Figure words" />
+            </StackPanel>
+        </Grid>
+        <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                   Text="Changing the table or figure words re-scans documents whose clauses have been scanned, so their caption lists update." />
+
+        <DockPanel Margin="0,18,0,0" LastChildFill="False">
+            <Button DockPanel.Dock="Left" Content="Restore defaults" Padding="12,4" Command="{Binding RestoreDefaultsCommand}" />
+            <Button DockPanel.Dock="Right" Content="Cancel" Padding="14,4" Margin="8,0,0,0" Command="{Binding CancelCommand}" />
+            <Button DockPanel.Dock="Right" Content="Save" Padding="14,4" IsDefault="False" Command="{Binding SaveCommand}" />
+        </DockPanel>
+    </StackPanel>
+</Window>

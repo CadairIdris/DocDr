@@ -416,7 +416,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public async Task OpenPathAsync(string path)
+    public Task OpenPathAsync(string path) => OpenPathAsync(path, restoreView: true);
+
+    /// <summary>Open <paramref name="path"/> in a new tab — where it was left last time unless
+    /// <paramref name="restoreView"/> is false (a caller about to jump somewhere itself).</summary>
+    public async Task OpenPathAsync(string path, bool restoreView)
     {
         StatusText = $"Opening {Path.GetFileName(path)}…";
         try
@@ -428,7 +432,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return doc;
             }).ConfigureAwait(true);
 
-            AddDocumentTab(document, UniqueTitle(Path.GetFileName(path)));
+            DocumentTabViewModel tab = AddDocumentTab(document, UniqueTitle(Path.GetFileName(path)));
+            if (restoreView && _settings.GetViewState(path) is { } state)
+            {
+                tab.RestoreViewState(state);
+            }
 
             _settings.PushRecentFile(Path.GetFullPath(path));
             _settings.Save();
@@ -441,13 +449,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Add a tab for an already-loaded document (merge output, a new blank doc, an opened file).</summary>
-    public void AddDocumentTab(PdfDocument document, string title)
+    public DocumentTabViewModel AddDocumentTab(PdfDocument document, string title)
     {
         document.ImageDecoder = new AppImageDecoder();
 
         var tab = new DocumentTabViewModel(
             UniqueTitle(title), document, document.GetPageSizes(), document.GetOutline(),
-            _renderQueue, _images);
+            _renderQueue, _images, _settings.GetLinkTerms());
+        // Posted, not run inline: a modal raised from inside a click handler can open without activating.
+        tab.EditLinkTermsRequested += (_, _) =>
+            Application.Current?.Dispatcher.BeginInvoke(EditLinkTerms, System.Windows.Threading.DispatcherPriority.Input);
         tab.CloseRequested += (_, _) => CloseTab(tab);
         tab.MoveToOtherSideRequested += (_, _) => MoveTabToOtherSide(tab);
         tab.OpenFileRequested += path => _ = OpenPathAsync(path);
@@ -464,6 +475,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             NormaliseGroups();
         });
         StatusText = $"{document.PageCount} page(s) — {Tabs.Count} tab(s) open.";
+        return tab;
+    }
+
+    /// <summary>Remember where <paramref name="tab"/>'s file was left, for the next time it's opened.
+    /// Read mode is left first — it forces a two-page view and hides the panel, which isn't where the
+    /// user left the document.</summary>
+    private void RememberView(DocumentTabViewModel tab)
+    {
+        if (tab.FilePath is not { Length: > 0 } path || tab.Document.PageCount == 0)
+        {
+            return;
+        }
+
+        if (IsReadMode && ReferenceEquals(tab, _readingTab))
+        {
+            IsReadMode = false;
+        }
+
+        _settings.RememberView(path, tab.CaptureViewState());
     }
 
     [RelayCommand]
@@ -559,6 +589,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    // --- Link terms --------------------------------------------------------------------
+
+    /// <summary>Edit the words that make clause / table / figure references into links, then apply
+    /// them to every open tab.</summary>
+    [RelayCommand]
+    private void EditLinkTerms()
+    {
+        var viewModel = new LinkTermsViewModel(_settings.GetLinkTerms());
+        var window = new LinkTermsWindow(viewModel) { Owner = Application.Current?.MainWindow };
+        window.ShowDialog();
+        if (viewModel.Result is not { } terms)
+        {
+            return;
+        }
+
+        _settings.SetLinkTerms(terms);
+        _settings.Save();
+        foreach (DocumentTabViewModel tab in Tabs)
+        {
+            tab.ApplyLinkTerms(_settings.GetLinkTerms());
+        }
+    }
+
     // --- Find in files -----------------------------------------------------------------
 
     private FolderSearchWindow? _findInFilesWindow;
@@ -597,7 +650,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         DocumentTabViewModel? tab = Tabs.FirstOrDefault(t => t.FilePath is { } p && PathsEqual(p, activation.FilePath));
         if (tab is null)
         {
-            await OpenPathAsync(activation.FilePath).ConfigureAwait(true);
+            await OpenPathAsync(activation.FilePath, restoreView: false).ConfigureAwait(true);
             tab = SelectedTab;
         }
         else
@@ -686,6 +739,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
+        RememberView(tab);
+        _settings.Save();
+
         Rearranging(() =>
         {
             if (GroupOf(tab) is { } group)
@@ -735,6 +791,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
         }
 
+        // Shutting down for real: remember where every document was left.
+        foreach (DocumentTabViewModel tab in Tabs)
+        {
+            RememberView(tab);
+        }
+
+        _settings.Save();
         return true;
     }
 

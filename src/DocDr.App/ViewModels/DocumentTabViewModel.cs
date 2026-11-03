@@ -30,9 +30,11 @@ public sealed partial class DocumentTabViewModel : ObservableObject, IDisposable
         IReadOnlyList<PdfSize> pageSizes,
         IReadOnlyList<PdfBookmark> bookmarks,
         BackgroundRenderQueue queue,
-        PageImageService images)
+        PageImageService images,
+        PdfLinkTerms? linkTerms = null)
     {
         _baseTitle = title;
+        LinkTerms = linkTerms ?? PdfLinkTerms.Default;
         Document = document;
         _images = images;
 
@@ -138,6 +140,30 @@ public sealed partial class DocumentTabViewModel : ObservableObject, IDisposable
         {
             RightPane.GoToPage(LeftPane.CurrentPage);
         }
+    }
+
+    /// <summary>Where this tab is: the left pane's spot, mode and zoom, and the navigation panel.</summary>
+    public DocumentViewState CaptureViewState()
+    {
+        (ViewportPosition pos, ViewMode mode, ZoomMode zoomMode, double zoom) = LeftPane.CaptureView();
+        return new DocumentViewState
+        {
+            Page = pos.PageIndex,
+            Fraction = pos.Fraction,
+            HorizontalFraction = pos.HorizontalFraction,
+            Mode = mode,
+            ZoomMode = zoomMode,
+            Zoom = zoom,
+            PanelOpen = IsNavigationPanelVisible,
+            Panel = NavigationTab,
+        };
+    }
+
+    public void RestoreViewState(DocumentViewState state)
+    {
+        LeftPane.RestoreView(new ViewportPosition(state.Page, state.Fraction, state.HorizontalFraction), state.Mode, state.ZoomMode, state.Zoom);
+        NavigationTab = state.Panel;
+        IsNavigationPanelVisible = state.PanelOpen;
     }
 
     [ObservableProperty]
@@ -686,7 +712,44 @@ public sealed partial class DocumentTabViewModel : ObservableObject, IDisposable
     public bool CanScanClauses => !Clauses.HasClauses;
 
     [RelayCommand]
-    private void ScanClauses() => Clauses.Load(Document);
+    private void ScanClauses() => Clauses.Load(Document, LinkTerms);
+
+    /// <summary>The words that make clause / table / figure references into links (Settings).</summary>
+    public PdfLinkTerms LinkTerms { get; private set; }
+
+    /// <summary>Raised when the user asks to edit the link terms (the app owns the settings).</summary>
+    public event EventHandler? EditLinkTermsRequested;
+
+    [RelayCommand]
+    private void EditLinkTerms() => EditLinkTermsRequested?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>
+    /// New link terms from Settings. Cue changes only re-find the references (the panes rescan the
+    /// pages they show); a change to the table / figure words also changes which lines are captions,
+    /// so a document that has been scanned is scanned again.
+    /// </summary>
+    public void ApplyLinkTerms(PdfLinkTerms terms)
+    {
+        PdfLinkTerms old = LinkTerms;
+        LinkTerms = terms;
+        bool captionWordsChanged = !old.TableWords.SequenceEqual(terms.TableWords, StringComparer.OrdinalIgnoreCase)
+            || !old.FigureWords.SequenceEqual(terms.FigureWords, StringComparer.OrdinalIgnoreCase);
+        if (_codeStructure is null)
+        {
+            return;
+        }
+
+        if (captionWordsChanged)
+        {
+            Clauses.Load(Document, terms);
+        }
+        else
+        {
+            OnClausesScanned(_codeStructure);
+        }
+    }
+
+    private PdfCodeStructure? _codeStructure;
 
     [RelayCommand(CanExecute = nameof(CanUndo))]
     private void Undo() => Document.Undo();
@@ -896,9 +959,10 @@ public sealed partial class DocumentTabViewModel : ObservableObject, IDisposable
 
     private void OnClausesScanned(PdfCodeStructure structure)
     {
+        _codeStructure = structure;
         IReadOnlyDictionary<string, int> map = PdfCrossReferences.BuildPageMap(structure);
-        LeftPane.SetClausePageMap(map);
-        RightPane.SetClausePageMap(map);
+        LeftPane.SetClausePageMap(map, LinkTerms);
+        RightPane.SetClausePageMap(map, LinkTerms);
     }
 
     // Comments panel → document. UpdateAnnotation is undoable and raises AnnotationsChanged,

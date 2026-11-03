@@ -148,6 +148,62 @@ public sealed partial class PdfPaneViewModel : ObservableObject, IDisposable, IA
         }
     }
 
+    private ViewportPosition? _pendingRestore;
+
+    /// <summary>Where the view is now, for <see cref="RestoreView"/> next time: the reported position in
+    /// continuous mode (if it's about the current page — a jump may not have reported back yet), else
+    /// the current page's top.</summary>
+    public (ViewportPosition Position, ViewMode Mode, ZoomMode ZoomMode, double Zoom) CaptureView()
+    {
+        ViewportPosition pos = LastViewportPosition;
+        if (Mode != ViewMode.Continuous || Math.Abs(pos.PageIndex - (CurrentPage - 1)) > 1)
+        {
+            pos = new ViewportPosition(Math.Max(0, CurrentPage - 1), 0, 0);
+        }
+
+        return (pos, Mode, ZoomMode, Zoom);
+    }
+
+    /// <summary>Put the pane back where <see cref="CaptureView"/> left it: mode and zoom now, the page
+    /// now, and the exact spot once the view has laid out (see <see cref="TakePendingRestore"/>).
+    /// Called right after the tab is created, before the view has attached.</summary>
+    public void RestoreView(ViewportPosition position, ViewMode mode, ZoomMode zoomMode, double zoom)
+    {
+        if (PageCount == 0)
+        {
+            return;
+        }
+
+        if (mode != Mode)
+        {
+            Mode = mode;
+        }
+
+        ApplyZoom(zoom > 0 ? zoom : 1, zoomMode);
+        int page = Math.Clamp(position.PageIndex, 0, PageCount - 1);
+        if (Mode == ViewMode.TwoPage)
+        {
+            page -= page % 2; // a spread starts on its left page
+        }
+
+        _suppressScrollSync = true;
+        CurrentPage = page + 1;
+        _suppressScrollSync = false;
+        _pendingRestore = Mode == ViewMode.Continuous
+            ? position with { PageIndex = page, Fraction = Math.Clamp(position.Fraction, 0, 1), HorizontalFraction = Math.Clamp(position.HorizontalFraction, 0, 1) }
+            : null;
+        LastViewportPosition = _pendingRestore ?? new ViewportPosition(page, 0, 0);
+    }
+
+    /// <summary>The spot <see cref="RestoreView"/> asked for, once — the view scrolls to it when it
+    /// first lays this pane out (instead of the page top).</summary>
+    public ViewportPosition? TakePendingRestore()
+    {
+        ViewportPosition? p = _pendingRestore;
+        _pendingRestore = null;
+        return p;
+    }
+
     /// <summary>Match another pane's zoom: the same fit mode, or the same custom scale. Re-rendering
     /// is debounced like a wheel zoom, since a linked pane follows every step of a pinch.</summary>
     public void ApplyZoom(double zoom, ZoomMode mode)
@@ -1651,9 +1707,16 @@ public sealed partial class PdfPaneViewModel : ObservableObject, IDisposable, IA
 
     private IReadOnlyDictionary<string, int> _clausePageMap = new Dictionary<string, int>();
 
+    private PdfLinkTerms _linkTerms = PdfLinkTerms.Default;
+
     /// <summary>Supply the clause-number → page map so cross-references become clickable.</summary>
-    public void SetClausePageMap(IReadOnlyDictionary<string, int> map)
+    public void SetClausePageMap(IReadOnlyDictionary<string, int> map) => SetClausePageMap(map, _linkTerms);
+
+    /// <summary>As <see cref="SetClausePageMap(IReadOnlyDictionary{string, int})"/>, finding references with
+    /// <paramref name="terms"/>' clause cues and table / figure words.</summary>
+    public void SetClausePageMap(IReadOnlyDictionary<string, int> map, PdfLinkTerms terms)
     {
+        _linkTerms = terms;
         _clausePageMap = map;
         _crossRefCache.Clear();
         InvalidatePageDataLoads();
@@ -1794,6 +1857,7 @@ public sealed partial class PdfPaneViewModel : ObservableObject, IDisposable, IA
 
         int generation = _pageDataGeneration;
         IReadOnlyDictionary<string, int> clauseMap = _clausePageMap;
+        PdfLinkTerms terms = _linkTerms;
         var work = pages
             .Select(p => (Page: p, NeedLinks: !_linkCache.ContainsKey(p),
                 NeedCrossRefs: clauseMap.Count > 0 && !_crossRefCache.ContainsKey(p)))
@@ -1806,7 +1870,7 @@ public sealed partial class PdfPaneViewModel : ObservableObject, IDisposable, IA
             results = await Task.Run(() => work.Select(w => (
                     w.Page,
                     w.NeedLinks ? ReadOrEmpty(() => PdfLinks.Read(document, w.Page)) : null,
-                    w.NeedCrossRefs ? ReadOrEmpty(() => PdfCrossReferences.Scan(document, w.Page, clauseMap)) : null))
+                    w.NeedCrossRefs ? ReadOrEmpty(() => PdfCrossReferences.Scan(document, w.Page, clauseMap, terms)) : null))
                 .ToList());
         }
         catch (Exception ex) when (ex is ObjectDisposedException or ArgumentOutOfRangeException)

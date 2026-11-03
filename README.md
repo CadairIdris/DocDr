@@ -9,6 +9,8 @@ standards and design documents. It can also export them as clean text for RAG an
 
 - **Tabs and a home screen** with recent documents; open the same file in several tabs, or drag a
   tab to the right to read **two documents side by side**, with optional **linked scrolling**.
+- **Reopens where you left off**: each document comes back at the same page and spot, with the same
+  view mode, zoom and navigation panel.
 - **View modes** per pane: continuous, single page, two-page spread and a page grid. **Zoom**
   25–800 %, fit width / page, Ctrl+wheel or trackpad pinch anchored on the cursor. Very high zoom
   re-renders the visible part of the page at full resolution, so it stays sharp.
@@ -33,9 +35,11 @@ standards and design documents. It can also export them as clean text for RAG an
 ### Design-code navigation
 
 - **Clause index**: detects the numbered clauses and annexes of a standard (Eurocode / BS EN / ISO
-  dotted-decimal numbering) even without bookmarks; click to jump. The scan runs on demand and is
-  cached in the file when you save.
+  dotted-decimal numbering) even without bookmarks; click to jump. The same scan lists every
+  **table and figure** by caption and title. It runs on demand and is cached in the file when you save.
 - **Cross-references** like "see 6.2.5", "Annex L", "Figure 8.5" and "Table 4.3" become clickable.
+- **Link terms** (Tools ▾ or the Clauses panel): choose the words that make a clause number a link
+  ("see", "in accordance with", …) and the words for tables and figures ("Tab.", "Fig.", …).
 - **Cite this**: copy a clause or a selected passage as a citation with file, clause and page.
 - **Extract table**: drag a box over a table to rebuild its rows and columns; copy as TSV or save
   as CSV.

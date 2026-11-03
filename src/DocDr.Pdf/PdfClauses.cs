@@ -42,6 +42,32 @@ public sealed record PdfCodeStructure(
 {
     public static readonly PdfCodeStructure Empty =
         new([], new Dictionary<string, int>());
+
+    /// <summary>Every table and figure caption found, in page order, with its title. Empty in a
+    /// structure cached by an older DocDr (only <see cref="Captions"/> was kept) — see
+    /// <see cref="AllCaptions"/>.</summary>
+    public IReadOnlyList<PdfCaption> CaptionList { get; init; } = [];
+
+    /// <summary><see cref="CaptionList"/>, or, for an older cache, one title-less entry per
+    /// <see cref="Captions"/> key.</summary>
+    public IReadOnlyList<PdfCaption> AllCaptions =>
+        CaptionList.Count > 0 || Captions.Count == 0 ? CaptionList
+        : [.. Captions.Select(kv => PdfCaption.FromKey(kv.Key, kv.Value)).OfType<PdfCaption>().OrderBy(c => c.PageIndex)];
+}
+
+/// <summary>A table or figure caption: "Table 3.1 — Strength and deformation characteristics".</summary>
+/// <param name="Kind">"Table" or "Figure" (whatever word the document used for it).</param>
+/// <param name="Number">"3.1", "A.2", "7.1N".</param>
+public sealed record PdfCaption(string Kind, string Number, string Title, int PageIndex)
+{
+    /// <summary>"Table 3.1" — the key references resolve against.</summary>
+    public string Key => $"{Kind} {Number}";
+
+    internal static PdfCaption? FromKey(string key, int page)
+    {
+        int space = key.IndexOf(' ', StringComparison.Ordinal);
+        return space > 0 ? new PdfCaption(key[..space], key[(space + 1)..], string.Empty, page) : null;
+    }
 }
 
 /// <summary>
@@ -77,20 +103,24 @@ public static partial class PdfClauses
     [GeneratedRegex(@"(?::| according to | in accordance with | as given in | as defined in | as specified in | shall | should | may be | is the | are the | of the )")]
     private static partial Regex SentenceLike();
 
-    // A figure / table caption: "Figure 8.5 — …", "Table A.3 : …" at the start of a line.
-    [GeneratedRegex(@"^(Figure|Table)\s+([A-Z]{0,2}\.?\d{1,2}(?:\.\d{1,3})?[a-z]?)\s*[-‐‒–—:]", RegexOptions.CultureInvariant)]
-    private static partial Regex CaptionLine();
-
     public static IReadOnlyList<PdfClause> Read(PdfDocument document, CancellationToken cancellationToken = default) =>
         ReadStructure(document, cancellationToken).Clauses;
 
     /// <summary>The clause tree and the figure / table caption map, from one pass over the page text.</summary>
-    public static PdfCodeStructure ReadStructure(PdfDocument document, CancellationToken cancellationToken = default)
+    public static PdfCodeStructure ReadStructure(PdfDocument document, CancellationToken cancellationToken = default) =>
+        ReadStructure(document, PdfLinkTerms.Default, cancellationToken);
+
+    /// <summary>As <see cref="ReadStructure(PdfDocument, CancellationToken)"/>, recognising captions by
+    /// <paramref name="terms"/>' table and figure words.</summary>
+    public static PdfCodeStructure ReadStructure(PdfDocument document, PdfLinkTerms terms, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(terms);
+        PdfLinkTerms.Patterns patterns = terms.Compiled;
 
         var flat = new List<PdfClause>();
         var captions = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var captionList = new List<PdfCaption>();
         for (int page = 0; page < document.PageCount; page++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -116,18 +146,23 @@ public static partial class PdfClauses
             // NoiseLine + TocLeader + the structural checks carry the filtering — no positional skip
             // (a heading can be the first or last line on its page).
             var onThisPage = new List<PdfClause>();
-            foreach (string raw in lines)
+            for (int li = 0; li < lines.Length; li++)
             {
-                string line = raw.Trim();
+                string line = lines[li].Trim();
                 if (line.Length < 3 || line.Length > 150 || NoiseLine().IsMatch(line) || TocLeader().IsMatch(line))
                 {
                     continue;
                 }
 
-                if (CaptionLine().Match(line) is { Success: true } caption)
+                if (TryCaption(patterns, line, lines, li, page) is { } caption)
                 {
-                    // First sighting wins — the caption comes before any later "see Figure 8.5".
-                    captions.TryAdd($"{Capitalise(caption.Groups[1].Value)} {caption.Groups[2].Value}", page);
+                    // First sighting wins — the caption comes before any later "see Figure 8.5"
+                    // (and before a "Table 3.1 (continued)" over the page).
+                    if (captions.TryAdd(caption.Key, page))
+                    {
+                        captionList.Add(caption);
+                    }
+
                     continue;
                 }
 
@@ -146,11 +181,61 @@ public static partial class PdfClauses
             }
         }
 
-        return new PdfCodeStructure(BuildTree(Deduplicate(flat)), captions);
+        return new PdfCodeStructure(BuildTree(Deduplicate(flat)), captions) { CaptionList = captionList };
     }
 
-    private static string Capitalise(string word) =>
-        word.Length == 0 ? word : char.ToUpperInvariant(word[0]) + word[1..].ToLowerInvariant();
+    /// <summary>
+    /// A caption line: "Table 3.1 — Strength classes", "Figure 8.5: Anchorage", "Table 7.1N Recommended
+    /// values" (no dash, but a capital-led title, not a sentence), or a bare "Table 3.1" whose title is
+    /// the next line.
+    /// </summary>
+    private static PdfCaption? TryCaption(PdfLinkTerms.Patterns patterns, string line, string[] lines, int index, int page)
+    {
+        if (patterns.CaptionLine.Match(line) is not { Success: true } m)
+        {
+            return null;
+        }
+
+        string title = CollapseWhitespace(m.Groups["t"].Value);
+        ReadOnlySpan<char> afterNumber = line.AsSpan(m.Groups["n"].Index + m.Groups["n"].Length).TrimStart();
+        bool dashed = afterNumber.Length > 0 && "-‐‒–—:".Contains(afterNumber[0]);
+
+        // "Table 3.1 gives …" is already out (the title must start with a capital); a capital-led
+        // title that still reads like a sentence ("Table 3.1 The values shall be …") is prose,
+        // unless the document set it off with a dash.
+        if (!dashed && title.Length > 0 && SentenceLike().IsMatch($" {title} "))
+        {
+            return null;
+        }
+
+        if (title.Length == 0)
+        {
+            // The title may follow on its own line ("Table 3.1" / "Strength classes for concrete").
+            for (int k = index + 1; k < lines.Length && k <= index + 2; k++)
+            {
+                string next = CollapseWhitespace(lines[k]);
+                if (next.Length == 0)
+                {
+                    continue;
+                }
+
+                if (next.Length <= 120 && char.IsUpper(next[0]) && !patterns.CaptionLine.IsMatch(next)
+                    && NumericHeading().Match(next) is not { Success: true } && !next.EndsWith('.'))
+                {
+                    title = next;
+                }
+
+                break;
+            }
+        }
+
+        if (title.StartsWith("(continued", StringComparison.OrdinalIgnoreCase))
+        {
+            title = string.Empty;
+        }
+
+        return new PdfCaption(patterns.KindOf(m.Groups["w"].Value), m.Groups["n"].Value, title, page);
+    }
 
     private static PdfClause? TryHeading(string line, int page)
     {

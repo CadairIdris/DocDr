@@ -26,7 +26,9 @@ public static class Citations
     {
         string head = number.Length is 1 or 2 && number.All(char.IsAsciiLetterUpper)
             ? $"{source}, Annex {number}"
-            : $"{source}, cl. {number}";
+            : number.StartsWith("Table ", StringComparison.Ordinal) || number.StartsWith("Figure ", StringComparison.Ordinal)
+                ? $"{source}, {number}"
+                : $"{source}, cl. {number}";
         string named = string.IsNullOrWhiteSpace(title) ? head : $"{head} ({title.Trim()})";
         return $"{named}, p. {pageLabel}";
     }

@@ -310,7 +310,12 @@ public partial class PdfPaneView : UserControl
                 PushViewportMetrics();
                 RefreshVisibleRange();
 
-                if (_pane.CurrentPage > 1 && !_pane.IsPaged)
+                if (_pane.TakePendingRestore() is { } restore)
+                {
+                    // Reopening a document where it was left: the exact spot, not just the page.
+                    OnScrollToPositionRequested(restore);
+                }
+                else if (_pane.CurrentPage > 1 && !_pane.IsPaged)
                 {
                     OnScrollToPageRequested(_pane.CurrentPage - 1);
                 }

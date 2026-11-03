@@ -25,6 +25,34 @@ public sealed partial class ClauseNodeViewModel : ObservableObject
         _isExpanded = depth < 1; // chapters open, subclauses collapsed
     }
 
+    /// <summary>A table / figure caption row ("Table 3.1  Strength classes").</summary>
+    public ClauseNodeViewModel(PdfCaption caption, Func<int, string> pageLabel)
+    {
+        Number = caption.Key;
+        Title = caption.Title;
+        Display = caption.Title.Length == 0 ? caption.Key : $"{caption.Key}  {caption.Title}";
+        PageIndex = caption.PageIndex;
+        PageLabel = pageLabel(caption.PageIndex);
+        Children = [];
+    }
+
+    /// <summary>A collapsible group heading ("Tables (24)") — not a link itself.</summary>
+    private ClauseNodeViewModel(string heading, IEnumerable<ClauseNodeViewModel> children)
+    {
+        Children = new ObservableCollection<ClauseNodeViewModel>(children);
+        Number = heading;
+        Title = $"({Children.Count})";
+        Display = $"{heading} {Title}";
+        PageIndex = -1;
+        PageLabel = string.Empty;
+        IsGroup = true;
+    }
+
+    public static ClauseNodeViewModel Group(string heading, IEnumerable<ClauseNodeViewModel> children) => new(heading, children);
+
+    /// <summary>A "Tables" / "Figures" heading: expands, but doesn't jump or cite.</summary>
+    public bool IsGroup { get; }
+
     public string Number { get; }
 
     public string Title { get; }
@@ -42,8 +70,9 @@ public sealed partial class ClauseNodeViewModel : ObservableObject
 }
 
 /// <summary>
-/// The clause index for a tab — built in the background from <see cref="PdfClauses.Read"/> since the
-/// scan reads every page. Clicking a node jumps the left pane to that page.
+/// The clause index for a tab — built in the background from <see cref="PdfClauses.ReadStructure(PdfDocument, PdfLinkTerms, CancellationToken)"/>
+/// since the scan reads every page — followed by "Tables" and "Figures" groups listing every caption
+/// found. Clicking a node jumps the left pane to that page.
 /// </summary>
 public sealed partial class ClausesViewModel : ObservableObject
 {
@@ -80,11 +109,7 @@ public sealed partial class ClausesViewModel : ObservableObject
     public void LoadFromCache(PdfCodeStructure structure, PdfDocument document)
     {
         _sourceName = SourceName(document);
-        Roots.Clear();
-        foreach (PdfClause clause in structure.Clauses)
-        {
-            Roots.Add(new ClauseNodeViewModel(clause, 0, p => PageDisplay.Label(document, p)));
-        }
+        Fill(structure, document);
 
         _hasScanned = true;
         IsLoading = false;
@@ -99,7 +124,10 @@ public sealed partial class ClausesViewModel : ObservableObject
     /// result is cached on <paramref name="document"/> (<see cref="PdfDocument.SetClauseStructure"/>)
     /// so a later open can skip straight to <see cref="LoadFromCache"/> once saved.
     /// </summary>
-    public void Load(PdfDocument document)
+    public void Load(PdfDocument document) => Load(document, PdfLinkTerms.Default);
+
+    /// <summary>As <see cref="Load(PdfDocument)"/>, recognising captions by <paramref name="terms"/>.</summary>
+    public void Load(PdfDocument document, PdfLinkTerms terms)
     {
         _sourceName = SourceName(document);
 
@@ -113,7 +141,7 @@ public sealed partial class ClausesViewModel : ObservableObject
         IsLoading = true;
         RaiseState();
 
-        Task.Run(() => PdfClauses.ReadStructure(document, token), token).ContinueWith(
+        Task.Run(() => PdfClauses.ReadStructure(document, terms, token), token).ContinueWith(
             task =>
             {
                 if (token.IsCancellationRequested)
@@ -121,14 +149,10 @@ public sealed partial class ClausesViewModel : ObservableObject
                     return;
                 }
 
-                Roots.Clear();
                 PdfCodeStructure result = task.Status == TaskStatus.RanToCompletion ? task.Result : PdfCodeStructure.Empty;
-                foreach (PdfClause clause in result.Clauses)
-                {
-                    Roots.Add(new ClauseNodeViewModel(clause, 0, p => PageDisplay.Label(document, p)));
-                }
+                Fill(result, document);
 
-                if (result.Clauses.Count > 0)
+                if (result.Clauses.Count > 0 || result.CaptionList.Count > 0)
                 {
                     document.SetClauseStructure(result);
                 }
@@ -143,12 +167,34 @@ public sealed partial class ClausesViewModel : ObservableObject
             TaskScheduler.FromCurrentSynchronizationContext());
     }
 
+    /// <summary>The clause tree, then a "Tables" and a "Figures" group (collapsed) when there are any.</summary>
+    private void Fill(PdfCodeStructure structure, PdfDocument document)
+    {
+        Roots.Clear();
+        Func<int, string> label = p => PageDisplay.Label(document, p);
+        foreach (PdfClause clause in structure.Clauses)
+        {
+            Roots.Add(new ClauseNodeViewModel(clause, 0, label));
+        }
+
+        foreach ((string kind, string heading) in new[] { ("Table", "Tables"), ("Figure", "Figures") })
+        {
+            ClauseNodeViewModel[] rows = [.. structure.AllCaptions
+                .Where(c => c.Kind == kind)
+                .Select(c => new ClauseNodeViewModel(c, label))];
+            if (rows.Length > 0)
+            {
+                Roots.Add(ClauseNodeViewModel.Group(heading, rows));
+            }
+        }
+    }
+
     private static string SourceName(PdfDocument document) =>
         document.FilePath is { Length: > 0 } path ? System.IO.Path.GetFileNameWithoutExtension(path) : "this document";
 
     public void Activate(ClauseNodeViewModel? node)
     {
-        if (node is not null)
+        if (node is { IsGroup: false })
         {
             ClauseActivated?.Invoke(node.PageIndex);
         }
@@ -157,7 +203,7 @@ public sealed partial class ClausesViewModel : ObservableObject
     [RelayCommand]
     private void CopyCitation(ClauseNodeViewModel? node)
     {
-        if (node is not null)
+        if (node is { IsGroup: false })
         {
             Citations.CopyToClipboard(
                 Citations.ForClause(_sourceName, node.Number, node.Title, node.PageLabel));

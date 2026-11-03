@@ -9,7 +9,19 @@
              d:DataContext="{d:DesignInstance vm:ClausesViewModel}"
              d:DesignHeight="500" d:DesignWidth="220">
     <Grid Background="{DynamicResource ChromeBrush}">
-        <TreeView x:Name="Tree" ItemsSource="{Binding Roots}"
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" LastChildFill="False" Margin="8,4,6,2">
+            <Button DockPanel.Dock="Right" Padding="6,1" FontSize="11"
+                    Style="{StaticResource {x:Type Button}}"
+                    ToolTip="Choose the words that make clause, table and figure references into links"
+                    Command="{Binding DataContext.EditLinkTermsCommand,
+                              RelativeSource={RelativeSource AncestorType=views:NavigationPanelView}}"
+                    Content="Link terms…" />
+        </DockPanel>
+        <TreeView x:Name="Tree" Grid.Row="1" ItemsSource="{Binding Roots}"
                   BorderThickness="0" Background="Transparent"
                   ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                   VirtualizingPanel.IsVirtualizing="True"
@@ -40,35 +52,40 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding Number}" VerticalAlignment="Center"
                                    FontWeight="SemiBold" Margin="0,0,6,0" />
-                        <TextBlock Grid.Column="1" Text="{Binding Title}" VerticalAlignment="Center"
+                        <TextBlock x:Name="TitleText" Grid.Column="1" Text="{Binding Title}" VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Display}" />
                         <TextBlock Grid.Column="2" Text="{Binding PageLabel}" VerticalAlignment="Center"
                                    Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10" Margin="6,0,2,0" />
                     </Grid>
+                    <HierarchicalDataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding IsGroup}" Value="True">
+                            <Setter TargetName="TitleText" Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+                        </DataTrigger>
+                    </HierarchicalDataTemplate.Triggers>
                 </HierarchicalDataTemplate>
             </TreeView.Resources>
         </TreeView>
 
-        <TextBlock Text="Scanning for clause headings…" Foreground="{DynamicResource HintTextBrush}" FontSize="11"
+        <TextBlock Grid.Row="1" Text="Scanning for clause headings…" Foreground="{DynamicResource HintTextBrush}" FontSize="11"
                    HorizontalAlignment="Center" VerticalAlignment="Top" Margin="10,16" MaxWidth="180"
                    TextWrapping="Wrap" TextAlignment="Center"
                    Visibility="{Binding IsLoading, Converter={StaticResource BoolToVisibility}}" />
 
-        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" Margin="12,16" MaxWidth="190"
+        <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="12,16" MaxWidth="190"
                     Visibility="{Binding NotYetScanned, Converter={StaticResource BoolToVisibility}}">
             <TextBlock Foreground="{DynamicResource HintTextBrush}" FontSize="11"
                        TextWrapping="Wrap" TextAlignment="Center"
-                       Text="Finds numbered clauses (6.4.3, Annex A, …) and turns references to them into clickable links. Best for standards — it's a full scan, so it's on demand." />
+                       Text="Finds numbered clauses (6.4.3, Annex A, …), tables and figures, and turns references to them into clickable links. Best for standards — it's a full scan, so it's on demand." />
             <Button Padding="8,4" Margin="0,10,0,0" MaxWidth="170"
                     HorizontalAlignment="Center"
                     Style="{StaticResource {x:Type Button}}"
                     Command="{Binding DataContext.ScanClausesCommand,
                               RelativeSource={RelativeSource AncestorType=views:NavigationPanelView}}">
-                <TextBlock Text="Create document links for clauses" TextWrapping="Wrap" TextAlignment="Center" />
+                <TextBlock Text="Create document links for clauses, tables and figures" TextWrapping="Wrap" TextAlignment="Center" />
             </Button>
         </StackPanel>
 
-        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" Margin="12,16" MaxWidth="190"
+        <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="12,16" MaxWidth="190"
                     Visibility="{Binding IsEmptyResult, Converter={StaticResource BoolToVisibility}}">
             <TextBlock Foreground="{DynamicResource HintTextBrush}" FontSize="11"
                        TextWrapping="Wrap" TextAlignment="Center"
